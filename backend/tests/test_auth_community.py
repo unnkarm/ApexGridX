@@ -6,10 +6,27 @@ from tests.conftest import register_and_get_headers
 
 
 def test_register_login_and_me_flow(client):
-    headers = register_and_get_headers(client, username="landonorris", email="lando@mclaren.test")
+    resp = client.post(
+        "/api/auth/register",
+        json={
+            "username": "landonorris",
+            "email": "lando@mclaren.test",
+            "password": "StrongPassword123!",
+            "avatar_url": "helmet-papaya",
+            "favorite_driver": "NOR",
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    headers = {"Authorization": f"Bearer {resp.json()['access_token']}"}
     me = client.get("/api/auth/me", headers=headers)
     assert me.status_code == 200
     assert me.json()["user"]["username"] == "landonorris"
+    assert me.json()["user"]["avatar_url"] == "helmet-papaya"
+
+    # Update avatar
+    upd = client.patch("/api/auth/me", headers=headers, json={"avatar_url": "helmet-gold"})
+    assert upd.status_code == 200
+    assert upd.json()["user"]["avatar_url"] == "helmet-gold"
 
     # Duplicate registration blocked
     dup = client.post(

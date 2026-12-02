@@ -37,6 +37,21 @@ export function setToken(token) {
   }
 }
 
+function formatErrorDetail(detail, fallbackStatus) {
+  if (!detail) return `Request failed (${fallbackStatus})`;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    return detail
+      .map((item) => {
+        if (typeof item === "string") return item;
+        const field = Array.isArray(item?.loc) ? item.loc[item.loc.length - 1] : "";
+        return field ? `${field}: ${item?.msg || "invalid"}` : (item?.msg || "Validation error");
+      })
+      .join(" · ");
+  }
+  return String(detail);
+}
+
 export async function apiFetch(path, options = {}) {
   const token = getToken();
   const headers = {
@@ -45,10 +60,19 @@ export async function apiFetch(path, options = {}) {
     ...(options.headers || {}),
   };
 
-  const resp = await fetch(`${API_BASE}${path}`, {
-    ...options,
-    headers,
-  });
+  let resp;
+  try {
+    resp = await fetch(`${API_BASE}${path}`, {
+      ...options,
+      headers,
+    });
+  } catch (networkErr) {
+    const target = API_BASE || window.location.origin;
+    const err = new Error(`Cannot reach API server at ${target}. Make sure the backend is running.`);
+    err.status = 0;
+    err.detail = err.message;
+    throw err;
+  }
 
   let data = null;
   try {
@@ -58,9 +82,10 @@ export async function apiFetch(path, options = {}) {
   }
 
   if (!resp.ok) {
-    const err = new Error(data?.detail || `Request failed (${resp.status})`);
+    const msg = formatErrorDetail(data?.detail, resp.status);
+    const err = new Error(msg);
     err.status = resp.status;
-    err.detail = data?.detail || err.message;
+    err.detail = msg;
     throw err;
   }
   return data;

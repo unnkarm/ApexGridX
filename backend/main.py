@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from config import get_settings
-from database import Base, SessionLocal, check_db_health, engine
+from database import Base, SessionLocal, check_db_health, engine, ensure_schema_columns
 from routers.ai_router import router as ai_router
 from routers.auth_router import router as auth_router
 from routers.community_router import router as community_router
@@ -36,6 +36,7 @@ logger = logging.getLogger("apexgrid.api")
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     Base.metadata.create_all(bind=engine)
+    ensure_schema_columns()
     with SessionLocal() as db:
         seed_initial_data(db)
     logger.info("ApexGrid backend started (env=%s, docs=%s)", settings.app_env, settings.enable_docs)

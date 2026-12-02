@@ -198,11 +198,35 @@ async def points_progression(season: str = "current", last_n: int = Query(defaul
 @router.get("/api/f1/telemetry/session")
 async def telemetry_session(
     session_key: Optional[int] = Query(default=None, ge=1, le=999999),
+    year: int = Query(default=2026, ge=2023, le=2030),
+    round_num: Optional[int] = Query(default=None, ge=1, le=30),
 ):
-    """Fetch real session telemetry overview (OpenF1), with labeled fallback if unavailable."""
+    """Fetch real session telemetry overview (OpenF1), optionally resolved by 2026 round."""
     settings = get_settings()
+    race_date: Optional[str] = None
+    circuit_hint: Optional[str] = None
+    race_meta: Optional[dict[str, Any]] = None
+
+    if round_num is not None and session_key is None:
+        try:
+            schedule = await ergast_fetcher.get_race_schedule(season=str(year))
+            race_meta = next((r for r in schedule if int(r.get("round") or 0) == round_num), None)
+            if race_meta:
+                race_date = race_meta.get("date")
+                circuit_hint = (race_meta.get("Circuit") or {}).get("circuitName") or race_meta.get("raceName")
+        except UpstreamServiceError:
+            pass
+
     try:
-        return await openf1_service.get_session_dashboard(session_key=session_key)
+        data = await openf1_service.get_session_dashboard(
+            session_key=session_key,
+            year=year,
+            race_date=race_date,
+            circuit_hint=circuit_hint,
+        )
+        if race_meta:
+            data["raceMeta"] = race_meta
+        return data
     except UpstreamServiceError as exc:
         if not settings.enable_snapshot_fallback:
             raise

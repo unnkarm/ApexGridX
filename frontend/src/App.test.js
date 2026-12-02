@@ -31,12 +31,12 @@ afterEach(() => {
   jest.resetAllMocks();
 });
 
-test("renders ApexGrid hero and sign in control", async () => {
+test("renders ApexGrid 2026 hero and sign in/register control", async () => {
   await act(async () => {
     root.render(<App />);
   });
-  expect(container.textContent).toMatch(/FORMULA 1/i);
-  expect(container.textContent).toMatch(/Sign In/i);
+  expect(container.textContent).toMatch(/2026 FORMULA 1/i);
+  expect(container.textContent).toMatch(/Sign In \/ Register/i);
 });
 
 test("renders 404 Not Found page for unknown routes", async () => {

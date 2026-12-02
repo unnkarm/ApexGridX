@@ -46,6 +46,7 @@ def _serialize_post(
         "id": post.id,
         "user_id": post.user_id,
         "user": post.author.username if post.author else "Unknown",
+        "author_avatar": (post.author.avatar_url or "helmet-red") if post.author else "helmet-red",
         "author_rank": post.author.rank if post.author else "Rookie",
         "title": post.title,
         "body": post.body or "",
@@ -278,6 +279,7 @@ def list_comments(post_id: int, db: Session = Depends(get_db)):
                 "id": c.id,
                 "post_id": c.post_id,
                 "user": c.author.username if c.author else "Unknown",
+                "avatar_url": (c.author.avatar_url or "helmet-red") if c.author else "helmet-red",
                 "body": c.body,
                 "parent_id": c.parent_id,
                 "created_at": c.created_at.isoformat() if c.created_at else None,
@@ -318,6 +320,7 @@ def create_comment(
             "id": c.id,
             "post_id": c.post_id,
             "user": user.username,
+            "avatar_url": user.avatar_url or "helmet-red",
             "body": c.body,
             "parent_id": c.parent_id,
             "created_at": c.created_at.isoformat() if c.created_at else None,
@@ -426,7 +429,7 @@ def get_predictions(
             }
 
     lb_rows = db.execute(
-        select(PredictionLeaderboard, User.username, User.rank)
+        select(PredictionLeaderboard, User.username, User.rank, User.avatar_url)
         .join(User, User.id == PredictionLeaderboard.user_id)
         .order_by(desc(PredictionLeaderboard.total_pts), desc(PredictionLeaderboard.correct))
         .limit(15)
@@ -436,12 +439,13 @@ def get_predictions(
         {
             "rank": idx,
             "user": username,
+            "avatar_url": avatar_url or "helmet-red",
             "user_rank": rank_name,
             "pts": row.total_pts,
             "correct": row.correct,
             "isMe": bool(user is not None and row.user_id == user.id),
         }
-        for idx, (row, username, rank_name) in enumerate(lb_rows, start=1)
+        for idx, (row, username, rank_name, avatar_url) in enumerate(lb_rows, start=1)
     ]
 
     return {

@@ -66,7 +66,35 @@ async def get_latest_race_session(year: Optional[int] = None) -> Optional[dict[s
     return completed[-1] if completed else sessions[-1]
 
 
-async def get_session_dashboard(session_key: Optional[int] = None) -> dict[str, Any]:
+async def get_race_session_for_date(
+    year: int = 2026,
+    race_date: Optional[str] = None,
+    circuit_hint: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    sessions = await _fetch_openf1("sessions", {"session_type": "Race", "year": year}, ttl_seconds=3600)
+    if not sessions:
+        return None
+    if race_date:
+        for s in sessions:
+            if (s.get("date_start") or "").startswith(race_date):
+                return s
+    if circuit_hint:
+        hint = circuit_hint.lower()
+        for s in sessions:
+            loc = (s.get("location") or "").lower()
+            short = (s.get("circuit_short_name") or "").lower()
+            country = (s.get("country_name") or "").lower()
+            if (loc and loc in hint) or (short and short in hint) or (country and country in hint):
+                return s
+    return None
+
+
+async def get_session_dashboard(
+    session_key: Optional[int] = None,
+    year: int = 2026,
+    race_date: Optional[str] = None,
+    circuit_hint: Optional[str] = None,
+) -> dict[str, Any]:
     """
     Assemble real session telemetry overview from OpenF1:
     - session metadata
@@ -77,12 +105,16 @@ async def get_session_dashboard(session_key: Optional[int] = None) -> dict[str, 
     - track outline from leader's representative lap /location
     """
     session = None
+    if session_key is None and (race_date or circuit_hint):
+        session = await get_race_session_for_date(year=year, race_date=race_date, circuit_hint=circuit_hint)
+        if session:
+            session_key = int(session["session_key"])
     if session_key is None:
-        session = await get_latest_race_session()
+        session = await get_latest_race_session(year=year)
         if not session:
             raise UpstreamUnavailableError("openf1", "No OpenF1 session available")
         session_key = int(session["session_key"])
-    else:
+    elif session is None:
         rows = await _fetch_openf1("sessions", {"session_key": session_key}, ttl_seconds=3600)
         session = rows[0] if rows else {"session_key": session_key}
 
