@@ -4,7 +4,7 @@
   "description": "ApexGrid — F1 Visual Intelligence Platform Frontend",
   "private": true,
   "dependencies": {
-    "react": "^18.2.0",
+    "react": "^19.3.1",
     "react-dom": "^18.2.0",
     "recharts": "^2.10.0",
     "react-scripts": "5.0.1"
