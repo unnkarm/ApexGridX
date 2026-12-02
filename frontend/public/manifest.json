@@ -1,0 +1,15 @@
+{
+  "short_name": "ApexGrid",
+  "name": "ApexGrid — Formula 1 Visual Intelligence",
+  "icons": [
+    {
+      "src": "favicon.svg",
+      "type": "image/svg+xml",
+      "sizes": "any"
+    }
+  ],
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#000000",
+  "background_color": "#000000"
+}

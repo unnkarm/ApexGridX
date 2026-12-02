@@ -1,404 +1,131 @@
 """
 ApexGrid Backend — FastAPI
-Serves F1 data from Ergast API + AI endpoints
+Production-ready F1 visual intelligence, telemetry, AI, and community platform.
 """
 
-import os
-from datetime import date
-from datetime import datetime, timezone
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from __future__ import annotations
+
+import logging
+import time
+import uuid
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-import httpx
-from typing import Optional, Any
-from dotenv import load_dotenv
+from fastapi.responses import JSONResponse
 
-from services import ergast_fetcher
-from services.f1_context import get_f1_overview, format_overview_for_prompt
-from ai.race_explainer import get_gridbot_response_async
+from config import get_settings
+from database import Base, SessionLocal, check_db_health, engine
+from routers.ai_router import router as ai_router
+from routers.auth_router import router as auth_router
+from routers.community_router import router as community_router
+from routers.f1_router import router as f1_router
+from routers.rooms_router import router as rooms_router
+from seed import seed_initial_data
+from services.errors import UpstreamServiceError
 
-load_dotenv()
+settings = get_settings()
+
+logging.basicConfig(
+    level=getattr(logging, settings.log_level, logging.INFO),
+    format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+)
+logger = logging.getLogger("apexgrid.api")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    Base.metadata.create_all(bind=engine)
+    with SessionLocal() as db:
+        seed_initial_data(db)
+    logger.info("ApexGrid backend started (env=%s, docs=%s)", settings.app_env, settings.enable_docs)
+    yield
+    logger.info("ApexGrid backend shutting down")
+
 
 app = FastAPI(
     title="ApexGrid API",
     description="F1 Visual Intelligence Platform Backend",
-    version="1.0.0"
+    version="2.0.0",
+    docs_url="/docs" if settings.enable_docs else None,
+    redoc_url="/redoc" if settings.enable_docs else None,
+    openapi_url="/openapi.json" if settings.enable_docs else None,
+    lifespan=lifespan,
 )
-
-cors_origins = os.environ.get("CORS_ORIGINS", "http://localhost:3000").split(",")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[o.strip() for o in cors_origins if o.strip()],
+    allow_origins=list(settings.cors_origins),
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
 )
 
-ERGAST_BASE = "https://ergast.com/api/f1"
 
-# ── Ergast API helpers ────────────────────────────────────────────────────
+@app.middleware("http")
+async def security_and_observability_middleware(request: Request, call_next):
+    request_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:12]
+    start = time.perf_counter()
+    response = await call_next(request)
+    elapsed_ms = (time.perf_counter() - start) * 1000.0
 
-async def fetch_ergast(path: str):
-    async with httpx.AsyncClient() as client:
-        resp = await client.get(f"{ERGAST_BASE}/{path}.json", timeout=10)
-        resp.raise_for_status()
-        return resp.json()
+    response.headers["X-Request-ID"] = request_id
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
 
-# ── Routes ────────────────────────────────────────────────────────────────
+    logger.info(
+        "request_id=%s method=%s path=%s status=%s duration_ms=%.1f",
+        request_id,
+        request.method,
+        request.url.path,
+        response.status_code,
+        elapsed_ms,
+    )
+    return response
+
+
+@app.exception_handler(UpstreamServiceError)
+async def upstream_error_handler(_request: Request, exc: UpstreamServiceError):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"error": "upstream_error", "service": exc.service, "detail": exc.detail},
+    )
+
 
 @app.get("/")
 def root():
-    return {"status": "ApexGrid API running", "version": "1.0.0"}
+    return {"status": "ApexGrid API running", "version": "2.0.0", "env": settings.app_env}
 
 
-@app.get("/api/standings/drivers")
-async def driver_standings(season: str = "current"):
-    """Get current driver championship standings from Ergast"""
-    standings = await ergast_fetcher.get_driver_standings(season=season)
-    if not standings:
-        raise HTTPException(status_code=404, detail="No standings found")
-    return standings
+@app.get("/healthz")
+def healthz():
+    return {"status": "ok"}
 
 
-@app.get("/api/standings/constructors")
-async def constructor_standings(season: str = "current"):
-    """Get constructor championship standings"""
-    standings = await ergast_fetcher.get_constructor_standings(season=season)
-    if not standings:
-        raise HTTPException(status_code=404, detail="No standings found")
-    return standings
-
-
-@app.get("/api/races")
-async def race_schedule(season: str = "current"):
-    """Get full season race schedule"""
-    return await ergast_fetcher.get_race_schedule(season=season)
-
-
-@app.get("/api/races/{round}/results")
-async def race_results(round: int, season: str = "current"):
-    """Get race results for a specific round"""
-    race = await ergast_fetcher.get_race_results(season=season, round_num=round)
-    if not race:
-        raise HTTPException(status_code=404, detail="Race not found")
-    return race
-
-
-@app.get("/api/races/{round}/laps")
-async def race_laps(round: int, season: str = "current"):
-    """Get lap time data for a race"""
-    data = await fetch_ergast(f"{season}/{round}/laps")
-    return data["MRData"]["RaceTable"]
-
-
-@app.get("/api/races/{round}/pitstops")
-async def pit_stops(round: int, season: str = "current"):
-    """Get pit stop data for a race"""
-    return await ergast_fetcher.get_pit_stops(season=season, round_num=round)
-
-
-@app.get("/api/drivers/{driver_id}/seasons")
-async def driver_seasons(driver_id: str):
-    """Get all seasons a driver competed in"""
-    data = await fetch_ergast(f"drivers/{driver_id}/seasons")
-    return data["MRData"]["SeasonTable"]["Seasons"]
-
-
-@app.get("/api/drivers/{driver_id}/results")
-async def driver_results(driver_id: str, limit: int = 10):
-    """Get recent race results for a driver"""
-    data = await fetch_ergast(f"drivers/{driver_id}/results?limit={limit}")
-    races = data["MRData"]["RaceTable"]["Races"]
-    return races
-
-
-@app.get("/api/f1/overview")
-async def f1_overview(season: str = "current"):
-    """A single-call overview: standings + races + next/last race."""
-    return await get_f1_overview(season=season)
-
-
-# ── AI endpoints ──────────────────────────────────────────────────────────
-
-class ChatMessage(BaseModel):
-    role: str
-    content: str
-
-class ChatRequest(BaseModel):
-    messages: list[ChatMessage]
-    race_context: Optional[str] = None
-
-class StrategyRequest(BaseModel):
-    driver_code: str
-    current_lap: int
-    current_compound: str
-    total_laps: int
-    gap_to_leader: float
-    gap_to_behind: float
-
-@app.post("/api/ai/chat")
-async def ai_chat(req: ChatRequest):
-    """
-    GridBot AI chat endpoint.
-    Gemini-powered, augmented with live F1 standings/schedule from Ergast.
-    """
-    messages = [{"role": m.role, "content": m.content} for m in req.messages]
-
-    extra_context_parts: list[str] = []
-    if req.race_context:
-        extra_context_parts.append(req.race_context)
-
-    try:
-        overview = await get_f1_overview(season="current")
-        extra_context_parts.append(format_overview_for_prompt(overview, top_n=10))
-    except Exception:
-        # Don't fail the chat endpoint if the data source is down.
-        pass
-
-    reply = await get_gridbot_response_async(
-        messages,
-        extra_context="\n\n".join(p for p in extra_context_parts if p.strip()),
-    )
-
-    return {
-        "reply": reply,
-        "model": os.environ.get("GEMINI_MODEL", "gemini-1.5-flash"),
-        "status": "ok" if "not set" not in reply.lower() else "configure_api_key",
-    }
-
-@app.get("/api/ai/predict/next")
-async def predict_next_race():
-    """
-    Predict next race winner + dark horse + key strategic factor using GridBot.
-    Uses live standings/schedule context from Ergast.
-    """
-    overview = await get_f1_overview(season="current")
-    ctx = format_overview_for_prompt(overview, top_n=10)
-    next_race = overview.get("nextRace") or {}
-    race_name = next_race.get("raceName") or "the next race"
-    circuit = (next_race.get("Circuit") or {}).get("circuitName") or ""
-    when = next_race.get("date") or ""
-
-    prompt = (
-        f"Predict the winner of {race_name}.\n"
-        f"Circuit: {circuit}\n"
-        f"Date: {when}\n\n"
-        "Return:\n"
-        "- Likely winner (1 sentence)\n"
-        "- Dark horse (1 sentence)\n"
-        "- Key strategic factor (1 sentence)\n"
-        "Under 90 words."
-    )
-
-    reply = await get_gridbot_response_async(
-        [{"role": "user", "content": prompt}],
-        extra_context=ctx,
-    )
-    return {"race": {"name": race_name, "circuit": circuit, "date": when}, "prediction": reply}
-
-
-@app.post("/api/ai/strategy")
-async def strategy_prediction(req: StrategyRequest):
-    """
-    Pit stop strategy predictor.
-    Returns optimal pit window based on tyre degradation model.
-    Inspired by bayesian_tyre_model.py from f1-race-replay.
-    """
-    # Simplified heuristic — replace with Bayesian model in production
-    remaining = req.total_laps - req.current_lap
-    
-    compound_life = {"SOFT": 20, "MEDIUM": 32, "HARD": 45}
-    expected_life = compound_life.get(req.current_compound.upper(), 30)
-    
-    # Estimate laps already on this compound (approximation)
-    laps_on_tyre = min(req.current_lap, expected_life)
-    remaining_tyre_life = max(0, expected_life - laps_on_tyre)
-    
-    optimal_pit_start = req.current_lap + max(5, remaining_tyre_life - 3)
-    optimal_pit_end = optimal_pit_start + 5
-    
-    # Suggest next compound
-    if req.current_compound.upper() == "SOFT":
-        suggested = "MEDIUM" if remaining > 20 else "HARD"
-    elif req.current_compound.upper() == "MEDIUM":
-        suggested = "HARD"
-    else:
-        suggested = "MEDIUM"
-    
-    return {
-        "driver": req.driver_code,
-        "current_lap": req.current_lap,
-        "current_compound": req.current_compound,
-        "optimal_pit_window": {"start": int(optimal_pit_start), "end": int(min(optimal_pit_end, req.total_laps - 3))},
-        "suggested_compound": suggested,
-        "remaining_tyre_life_estimate": int(remaining_tyre_life),
-        "recommendation": f"Pit between laps {int(optimal_pit_start)}–{int(min(optimal_pit_end, req.total_laps-3))} for {suggested} tyres"
-    }
-
-
-@app.get("/api/ai/race-summary/{season}/{round}")
-async def race_summary(season: str, round: int):
-    """
-    Auto-generate race summary using AI.
-    Fetches real Ergast data and generates narrative.
-    """
-    results = await race_results(round, season)
-    top3 = results.get("Results", [])[:3]
-    
-    summary_data = {
-        "race": results.get("raceName"),
-        "circuit": results.get("Circuit", {}).get("circuitName"),
-        "date": results.get("date"),
-        "winner": top3[0]["Driver"]["familyName"] if top3 else "Unknown",
-        "podium": [r["Driver"]["familyName"] for r in top3],
-        "fastest_lap": next(
-            (r["Driver"]["familyName"] for r in results.get("Results", [])
-             if r.get("FastestLap", {}).get("rank") == "1"), None
-        )
-    }
-    
-    return {
-        "summary": summary_data,
-        "narrative": f"{summary_data['winner']} claimed victory at the {summary_data['race']} ahead of a competitive field.",
-        "status": "basic_summary"
-    }
-
-
-# ── WebSocket Race Rooms (Discord-lite) ───────────────────────────────────
-
-class RoomMessage(BaseModel):
-    type: str = "message"  # "message"
-    text: str
-
-
-class _RoomState:
-    def __init__(self):
-        self.connections: dict[str, set[WebSocket]] = {}
-        self.history: dict[str, list[dict[str, Any]]] = {}
-        self.members: dict[str, dict[WebSocket, str]] = {}
-
-    def _ensure(self, room_id: str):
-        self.connections.setdefault(room_id, set())
-        self.history.setdefault(room_id, [])
-        self.members.setdefault(room_id, {})
-
-    def online_count(self, room_id: str) -> int:
-        return len(self.connections.get(room_id, set()))
-
-
-rooms = _RoomState()
-
-
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-
-
-async def _broadcast(room_id: str, payload: dict[str, Any]):
-    for ws in list(rooms.connections.get(room_id, set())):
+@app.get("/readyz")
+def readyz():
+    db_ok = check_db_health()
+    redis_status = "disabled"
+    if settings.redis_url:
         try:
-            await ws.send_json(payload)
+            import redis
+
+            r = redis.Redis.from_url(settings.redis_url, socket_timeout=1.5)
+            r.ping()
+            redis_status = "ok"
         except Exception:
-            # Drop broken connection
-            try:
-                await ws.close()
-            except Exception:
-                pass
-            rooms.connections.get(room_id, set()).discard(ws)
-            rooms.members.get(room_id, {}).pop(ws, None)
-
-
-async def _send_system(room_id: str, text: str):
-    payload = {"type": "system", "text": text, "ts": _now_iso()}
-    rooms.history[room_id].append(payload)
-    rooms.history[room_id] = rooms.history[room_id][-100:]
-    await _broadcast(room_id, payload)
-
-
-@app.get("/api/rooms")
-async def list_rooms():
-    """
-    Lists chat rooms. Rooms are lightweight and can be created on-the-fly
-    by connecting to `/ws/rooms/{room_id}`.
-    """
-    try:
-        overview = await get_f1_overview(season="current")
-    except Exception:
-        overview = {}
-    next_race = overview.get("nextRace") or {}
-    last_race = overview.get("lastRace") or {}
-
-    def mk(room_id: str, name: str, topic: str) -> dict[str, Any]:
-        return {
-            "id": room_id,
-            "name": name,
-            "topic": topic,
-            "online": rooms.online_count(room_id),
-        }
-
-    out: list[dict[str, Any]] = [
-        mk("paddock", "Paddock", "General F1 chat"),
-    ]
-    if next_race:
-        out.append(
-            mk(
-                f"race-{next_race.get('round','next')}",
-                next_race.get("raceName", "Next Race"),
-                "Weekend predictions + strategy talk",
-            )
+            redis_status = "unavailable"
+    if not db_ok:
+        return JSONResponse(
+            status_code=503,
+            content={"status": "degraded", "database": "unavailable", "redis": redis_status},
         )
-    if last_race:
-        out.append(
-            mk(
-                f"race-{last_race.get('round','last')}-review",
-                f"{last_race.get('raceName','Last Race')} Review",
-                "Post-race analysis + hot takes",
-            )
-        )
-    return {"rooms": out}
+    return {"status": "ready", "database": "ok", "redis": redis_status}
 
 
-@app.get("/api/rooms/{room_id}/history")
-async def room_history(room_id: str):
-    rooms._ensure(room_id)
-    return {"roomId": room_id, "messages": rooms.history.get(room_id, [])[-100:]}
-
-
-@app.websocket("/ws/rooms/{room_id}")
-async def ws_room(room_id: str, websocket: WebSocket):
-    user = (websocket.query_params.get("user") or "Guest").strip()[:32]
-    await websocket.accept()
-    rooms._ensure(room_id)
-    rooms.connections[room_id].add(websocket)
-    rooms.members[room_id][websocket] = user
-
-    await websocket.send_json(
-        {
-            "type": "init",
-            "roomId": room_id,
-            "user": user,
-            "online": rooms.online_count(room_id),
-            "history": rooms.history.get(room_id, [])[-50:],
-        }
-    )
-    await _send_system(room_id, f"{user} joined")
-
-    try:
-        while True:
-            data = await websocket.receive_json()
-            msg = RoomMessage(**data)
-            text = (msg.text or "").strip()
-            if not text:
-                continue
-            payload = {"type": "message", "user": user, "text": text[:1000], "ts": _now_iso()}
-            rooms.history[room_id].append(payload)
-            rooms.history[room_id] = rooms.history[room_id][-100:]
-            await _broadcast(room_id, payload)
-    except WebSocketDisconnect:
-        pass
-    except Exception:
-        pass
-    finally:
-        rooms.connections.get(room_id, set()).discard(websocket)
-        rooms.members.get(room_id, {}).pop(websocket, None)
-        await _send_system(room_id, f"{user} left")
+app.include_router(auth_router)
+app.include_router(f1_router)
+app.include_router(ai_router)
+app.include_router(community_router)
+app.include_router(rooms_router)

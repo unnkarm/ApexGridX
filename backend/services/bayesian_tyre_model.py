@@ -11,10 +11,9 @@ Observation equation:
     y_t = α_t + γ * fuel_t + δ_mismatch + ε_t
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from typing import Dict, List, Optional, Tuple
-import math
 
 
 class TyreCompound(Enum):
@@ -139,11 +138,11 @@ class BayesianTyreModel:
         """Estimate remaining laps before hitting cliff degradation."""
         current_deg = self.state.alpha
         laps_on = self.state.lap
-        remaining_until_cliff = self.profile.max_life - laps_on
+        remaining_until_cliff = max(0, self.profile.max_life - laps_on)
 
         # Extrapolate linearly
         if self.profile.deg_rate > 0:
-            laps_to_threshold = max(0, (cliff_threshold - current_deg) / self.profile.deg_rate)
+            laps_to_threshold = max(0.0, (cliff_threshold - current_deg) / self.profile.deg_rate)
             return int(min(remaining_until_cliff, laps_to_threshold))
         return remaining_until_cliff
 
@@ -153,23 +152,30 @@ class BayesianTyreModel:
         Takes into account remaining tyre life, track position, and gap to car ahead.
         """
         remaining_life = self.predict_remaining_life()
-        laps_remaining = total_laps - current_lap
+        laps_remaining = max(0, total_laps - current_lap)
 
         # Undercut window — pit if within 2s of car ahead and tyre has < 8 laps
         undercut_viable = gap_ahead < 2.0 and remaining_life < 8
 
-        pit_start = current_lap + max(3, remaining_life - 5)
-        pit_end = current_lap + remaining_life + 2
+        pit_start = current_lap + max(1, remaining_life - 5)
+        pit_end = current_lap + max(2, remaining_life + 2)
+        window_start = int(min(pit_start, max(current_lap, total_laps - 3)))
+        window_end = int(min(pit_end, max(window_start, total_laps - 2)))
 
-        next_compound = {
-            TyreCompound.SOFT:   TyreCompound.MEDIUM if laps_remaining > 20 else TyreCompound.HARD,
-            TyreCompound.MEDIUM: TyreCompound.HARD,
-            TyreCompound.HARD:   TyreCompound.MEDIUM,
-        }.get(self.compound, TyreCompound.HARD)
+        if self.condition == TrackCondition.WET:
+            next_compound = TyreCompound.WET
+        elif self.condition == TrackCondition.DAMP:
+            next_compound = TyreCompound.INTER
+        else:
+            next_compound = {
+                TyreCompound.SOFT:   TyreCompound.MEDIUM if laps_remaining > 20 else TyreCompound.HARD,
+                TyreCompound.MEDIUM: TyreCompound.HARD if laps_remaining > 16 else TyreCompound.SOFT,
+                TyreCompound.HARD:   TyreCompound.MEDIUM if laps_remaining > 18 else TyreCompound.SOFT,
+            }.get(self.compound, TyreCompound.HARD)
 
         return {
-            "pit_window_start": int(min(pit_start, total_laps - 3)),
-            "pit_window_end":   int(min(pit_end,   total_laps - 2)),
+            "pit_window_start": window_start,
+            "pit_window_end":   window_end,
             "next_compound":    next_compound.value,
             "undercut_viable":  undercut_viable,
             "remaining_tyre_life": remaining_life,
@@ -180,10 +186,8 @@ class BayesianTyreModel:
         """0–100 degradation percentage for UI display."""
         if self.profile.max_life == 0:
             return 100.0
-        return min(100.0, (self.state.lap / self.profile.max_life) * 100.0)
+        return min(100.0, max(0.0, (self.state.lap / self.profile.max_life) * 100.0))
 
-
-# ── Convenience factory ───────────────────────────────────────────────────
 
 def create_model(compound_str: str, condition_str: str = "DRY") -> BayesianTyreModel:
     compound = TyreCompound(compound_str.upper())
@@ -191,14 +195,54 @@ def create_model(compound_str: str, condition_str: str = "DRY") -> BayesianTyreM
     return BayesianTyreModel(compound, condition)
 
 
-if __name__ == "__main__":
-    # Quick demo
-    model = create_model("SOFT")
-    base = 90.0  # ~1:30 base pace
-    print(f"Soft tyre degradation simulation:")
-    for lap in range(1, 22):
-        noise = (lap * 0.05) + 0.1 * (lap // 10)
-        observed = base + noise
-        deg = model.update(observed, base, lap)
-        print(f"  Lap {lap:2d}: observed={observed:.3f}s  deg={deg:.3f}s  remaining={model.predict_remaining_life()} laps")
-    print(f"\nPit recommendation: {model.pit_recommendation(21, 58, 1.5)}")
+def evaluate_strategy(
+    *,
+    driver_code: str,
+    current_lap: int,
+    total_laps: int,
+    compound_str: str,
+    condition_str: str = "DRY",
+    gap_ahead: float = 2.0,
+    observed_lap_times: Optional[List[float]] = None,
+    base_pace_s: Optional[float] = None,
+) -> dict:
+    """Run the Kalman filter Bayesian tyre model for a strategy API request."""
+    model = create_model(compound_str, condition_str)
+    base = base_pace_s if base_pace_s is not None else 90.0
+
+    if observed_lap_times:
+        for idx, obs in enumerate(observed_lap_times, start=1):
+            model.update(observed_lap_time=obs, base_pace=base, lap=idx)
+    else:
+        stint_laps = min(current_lap, model.profile.max_life + 5)
+        for lap_idx in range(1, stint_laps + 1):
+            fuel_delta = model.FUEL_EFFECT * model._fuel_load(lap_idx)
+            expected_wear = lap_idx * model.profile.deg_rate
+            synthetic_obs = base + fuel_delta + expected_wear
+            model.update(observed_lap_time=synthetic_obs, base_pace=base, lap=lap_idx)
+
+    rec = model.pit_recommendation(current_lap=current_lap, total_laps=total_laps, gap_ahead=gap_ahead)
+    return {
+        "model_type": "kalman_bayesian_state_space",
+        "driver": driver_code,
+        "current_lap": current_lap,
+        "current_compound": model.compound.value,
+        "track_condition": model.condition.value,
+        "optimal_pit_window": {
+            "start": rec["pit_window_start"],
+            "end": rec["pit_window_end"],
+        },
+        "suggested_compound": rec["next_compound"],
+        "remaining_tyre_life_estimate": rec["remaining_tyre_life"],
+        "undercut_viable": rec["undercut_viable"],
+        "bayesian_state": {
+            "alpha_degradation_s": rec["current_degradation_s"],
+            "posterior_variance": round(model.state.variance, 4),
+            "degradation_pct": round(model.deg_percentage(), 1),
+        },
+        "recommendation": (
+            f"Pit between laps {rec['pit_window_start']}–{rec['pit_window_end']} "
+            f"for {rec['next_compound']} tyres"
+            + (" (undercut viable)" if rec["undercut_viable"] else "")
+        ),
+    }

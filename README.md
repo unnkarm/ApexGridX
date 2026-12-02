@@ -1,232 +1,102 @@
-# ⬡ ApexGrid — F1 Visual Intelligence Platform
+# ApexGrid — Formula 1 Visual Intelligence Platform
 
-> The modern Formula 1 intelligence platform. Live telemetry · Tyre strategy · AI race analysis · Fan community.
-
-![ApexGrid](https://img.shields.io/badge/F1-2026_Season-e10600?style=for-the-badge)
-![React](https://img.shields.io/badge/React-18-61DAFB?style=for-the-badge&logo=react)
-![FastAPI](https://img.shields.io/badge/FastAPI-0.110-009688?style=for-the-badge)
-![AI](https://img.shields.io/badge/AI-Gemini-orange?style=for-the-badge)
+> Real Formula 1 telemetry, Kalman-filter tyre strategy modeling, Gemini AI race analysis, and an authenticated fan community.
 
 ---
 
-## 🏎️ What is ApexGrid?
+## Architecture & Key Features
 
-ApexGrid is a startup-grade F1 analytics and community platform combining:
-
-| Feature | Description |
+| Layer | Implementation |
 |---|---|
-| 🗺️ **Race Replay** | Animated SVG track map, DRS zones, live car positions |
-| 📊 **Tyre Strategy** | Bayesian degradation model for compound analysis |
-| ⏱️ **Telemetry** | Speed traces, gear, DRS, brake data per driver |
-| 🤖 **GridBot AI** | Gemini-powered race strategy assistant |
-| 👥 **Community** | Posts, team rooms, reactions, prediction league |
-| 📋 **Race Timeline** | Lap-by-lap event visualization with hover details |
+| **Live F1 Data** | **Jolpica F1** (`api.jolpi.ca/ergast/f1`) for standings, schedules, results, and pit stops + **OpenF1** (`api.openf1.org/v1`) for real lap telemetry, tyre stints, weather, track outlines, and race control + **FastF1** (`services/fastf1_service.py`) for historical session telemetry |
+| **Tyre Strategy** | Kalman-filter state-space degradation model (`services/bayesian_tyre_model.py`) backing `/api/ai/strategy` and OpenF1 stint visualization |
+| **GridBot AI** | Authenticated, rate-limited Gemini (`gemini-3.8-flash` with `gemini-3.5-flash-lite` fallback), timeout & error-budget circuit breaker |
+| **Auth & Community** | JWT + bcrypt authentication; PostgreSQL/SQLAlchemy-backed posts, upvotes, reactions, comments, team garages, and prediction league |
+| **Live Race Rooms** | Authenticated WebSockets with strict room validation, moderation, rate limits, SQL persistence, and Redis Pub/Sub horizontal scaling |
+| **Production Stack** | Docker + Compose (PostgreSQL 16, Redis 7, FastAPI, Nginx SPA), `/healthz` & `/readyz`, GitHub Actions CI, Dependabot |
 
 ---
 
-## 📁 Project Structure
+## Project Structure
 
-```
-apexgrid/
-├── frontend/                  # React SPA
-│   ├── public/
-│   │   └── index.html
-│   ├── src/
-│   │   ├── App.jsx            # Main app — all pages and components
-│   │   └── index.js
-│   └── package.json
-│
-├── backend/                   # Python FastAPI
-│   ├── main.py                # API routes
-│   ├── requirements.txt
-│   ├── services/
-│   │   ├── ergast_fetcher.py  # Ergast API wrapper with cache
-│   │   └── bayesian_tyre_model.py  # Tyre degradation model
-│   └── ai/
-│       └── race_explainer.py  # GridBot AI integration
-│
+```text
+ApexGridX/
+├── .github/workflows/ci.yml      # Automated backend + frontend tests, build, and security audits
+├── .github/dependabot.yml        # Weekly pip/npm/docker/actions dependency updates
+├── backend/
+│   ├── main.py                   # FastAPI entrypoint, security headers, CORS, /healthz, /readyz
+│   ├── config.py                 # Environment validation & production safeguards
+│   ├── database.py               # SQLAlchemy engine & session management
+│   ├── models.py                 # ORM models
+│   ├── auth.py                   # JWT & bcrypt auth + WebSocket auth
+│   ├── cache.py                  # Durable Redis / SQL cache
+│   ├── rate_limit.py             # Sliding-window rate limiter & AI daily quotas
+│   ├── schemas.py                # Strict Pydantic input validation
+│   ├── migrate.py                # Schema creation & initial seed runner
+│   ├── ai/                       # Gemini client + GridBot race explainer
+│   ├── routers/                  # auth, f1, ai, community, rooms
+│   ├── services/                 # Jolpica, OpenF1, FastF1, Bayesian tyre model, F1 context
+│   └── tests/                    # Pytest suite
 ├── database/
-│   └── schema.sql             # PostgreSQL schema
-│
-└── README.md
+│   ├── schema.sql                # PostgreSQL DDL
+│   └── migrations/001_initial.sql
+├── frontend/
+│   ├── public/                   # SEO index.html, favicon.svg, robots.txt, sitemap.xml
+│   ├── src/
+│   │   ├── api.js                # Environment-aware API & WebSocket client
+│   │   ├── App.jsx               # SPA with D-DIN typography, live telemetry, auth, community, 404, legal pages
+│   │   └── App.test.js           # Frontend tests
+│   ├── Dockerfile
+│   └── nginx.conf
+└── docker-compose.yml
 ```
 
 ---
 
-## 🚀 Quick Start
+## Quick Start
 
-### Frontend
+### 1. Docker Compose (Recommended)
 
 ```bash
-cd frontend
-npm install
-npm start
-# Opens at http://localhost:3000
+export JWT_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+export GEMINI_API_KEY="your-gemini-api-key"
+docker compose up --build
+# Frontend: http://localhost:3000  |  API: http://localhost:8000
 ```
 
-### Backend
+### 2. Local Development
+
+**Backend:**
 
 ```bash
 cd backend
 pip install -r requirements.txt
-
-# Set environment variables
-export GEMINI_API_KEY=...
-export DATABASE_URL=postgresql://user:pass@localhost/apexgrid
-
+cp .env.example .env
+python migrate.py
 uvicorn main:app --reload --port 8000
-# API at http://localhost:8000
-# Docs at http://localhost:8000/docs
 ```
 
-### Database
+**Frontend:**
 
 ```bash
-createdb apexgrid
-psql apexgrid < database/schema.sql
+cd frontend
+npm install
+cp .env.example .env
+npm start
+```
+
+### 3. Tests
+
+```bash
+# Backend
+pytest -v
+
+# Frontend
+cd frontend && npm test -- --watchAll=false && npm run build
 ```
 
 ---
 
-## 🌐 Pages
+## Disclaimer
 
-| Page | Route | Description |
-|---|---|---|
-| Home | `/` | Hero, feature cards, standings strip, community |
-| Dashboard | `/dashboard` | Race replay, tyre strategy, telemetry, leaderboard |
-| GridBot | `/ai` | AI chat assistant |
-| Community | `/community` | Posts, team rooms, predictions |
-| Drivers | `/drivers` | Driver profiles, stats, radar charts |
-
----
-
-## 🗺️ Dashboard Features
-
-### Track Replay
-- Animated SVG circuit with real car positions (VER, NOR, LEC, RUS)
-- **DRS zones** highlighted in green (toggle with D key — from f1-race-replay)
-- Start/finish line, corner labels
-- Playback: play/pause, 0.5x–8x speed, scrub bar with event markers
-- Safety Car / Yellow Flag status overlays
-
-### Tyre Strategy Visualizer
-Powered by `bayesian_tyre_model.py` — a Kalman filter state-space model:
-- Compound stint bars (S/M/H/I/W) with degradation indicator
-- Degradation percentage shown at bottom of each bar (green → amber → red)
-- Pit window recommendations based on remaining tyre life
-- Compound suggestions for undercut/overcut windows
-
-### Race Timeline
-From `extract_race_events()` in the original race-replay source:
-- Interactive hover timeline at lap precision
-- Typed events: Safety Car 🚨, Pit 🔧, Overtake ⚡, DRS 💨, Fastest Lap ⏱️
-- Color-coded by event type
-
-### Live Leaderboard
-- Gap to leader + interval gap
-- Tyre compound dot (color-coded)
-- DRS active badge
-- Click to select driver for telemetry view
-
-### Weather Panel
-From `WeatherComponent` in original source:
-- Air temperature, track temperature, humidity, wind direction
-
----
-
-## 🤖 GridBot AI
-
-GridBot is powered by **Gemini** (Google Generative Language API), augmented with live standings/schedule from the F1 data backend.
-
-**Capabilities:**
-- Race strategy analysis ("Why did Ferrari lose Bahrain?")
-- Concept explanations ("What is an undercut?")
-- Driver comparisons ("VER vs NOR pace comparison")
-- Race outcome predictions
-- Pit window recommendations (backed by Bayesian model)
-- Community sentiment summarization
-
-**Quick questions:** pre-loaded chips for common F1 questions.
-
----
-
-## 👥 Community
-
-### Posts
-- Upvote system with ▲ arrows
-- Themed reactions: 🏎️ Overtake · 🔥 Hot Take · 🧠 Strategy · 💀 Disaster
-- Tags: Strategy Debate, Tech Analysis, Driver Analysis, Team News, Telemetry
-- Hot badge for trending posts
-
-### Team Communities
-- Red Bull Garage · Ferrari Tifosi · McLaren Papaya Hub · Mercedes Pitwall
-- Member counts · Post counts · Join functionality
-
-### Prediction League
-- Pre-race predictions: Pole, Winner, Fastest Lap, Podium
-- Points system with weekly leaderboard
-- Ranks: Rookie → Strategist → Engineer → Race Director
-
----
-
-## 📊 Data Sources
-
-| Source | Used For |
-|---|---|
-| [Ergast API](https://ergast.com/mrd/) | Driver standings, race results, lap times, pit stops |
-| [FastF1](https://github.com/theOehrly/Fast-F1) | Telemetry, sector times, tyre data (Python) |
-| Bayesian Model | Tyre degradation prediction, pit window estimation |
-| Gemini API | GridBot AI responses |
-
----
-
-## 🧠 Tech Stack
-
-**Frontend:** React 18 · Recharts · Barlow Condensed + DM Mono fonts  
-**Backend:** Python 3.11 · FastAPI · httpx  
-**Database:** PostgreSQL  
-**AI:** Gemini (cloud) or Ollama/Gemma (local)  
-**Data:** Ergast API · FastF1 library  
-
----
-
-## ⚙️ Environment Variables
-
-```env
-# backend/.env
-GEMINI_API_KEY=...
-DATABASE_URL=postgresql://localhost/apexgrid
-ERGAST_CACHE_TTL_HOURS=1
-CORS_ORIGINS=http://localhost:3000
-```
-
----
-
-## 🗺️ Roadmap
-
-- [ ] WebSocket live race updates
-- [ ] User authentication & profiles
-- [ ] FastF1 telemetry integration (real sector data)
-- [ ] Race Replay with real GPS coordinates
-- [ ] Mobile app (React Native)
-- [ ] "Race in 60 Seconds" sharable recap
-- [ ] Strategy Prediction ML model
-- [ ] Verified Analyst program
-
----
-
-## 📝 Credits
-
-Race replay engine concepts adapted from [f1-race-replay](https://github.com/IAmTomShaw/f1-race-replay) by Tom Shaw (MIT License).  
-F1 data from [Ergast Motor Racing API](https://ergast.com/mrd/).  
-AI powered by Gemini (Google Generative Language API).
-
----
-
-## ⚠️ Disclaimer
-
-No copyright infringement intended. Formula 1 and related trademarks are property of their respective owners. All data is from publicly available APIs for educational and non-commercial purposes.
-
----
-
-*Built with ❤️ for F1 fans who want to go deeper.*
+ApexGrid is an independent, non-commercial educational and fan analytics platform. Formula 1, F1, and related marks belong to their respective owners. Live data is sourced from Jolpica F1, OpenF1, and FastF1; offline demo snapshots are explicitly labeled in both API payloads and UI badges when upstream sources are unreachable.
