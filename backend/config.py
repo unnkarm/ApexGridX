@@ -11,7 +11,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-load_dotenv()
+load_dotenv(Path(__file__).resolve().parent / ".env")
 
 _DEV_FALLBACK_SECRET = secrets.token_urlsafe(32)
 
@@ -102,10 +102,14 @@ def get_settings() -> Settings:
     raw_cors = os.environ.get("CORS_ORIGINS", "")
     if raw_cors.strip():
         cors_origins = tuple(o.strip().rstrip("/") for o in raw_cors.split(",") if o.strip())
+        if not is_production:
+            for dev_origin in ("http://localhost:3000", "http://127.0.0.1:3000", "http://localhost:3010", "http://127.0.0.1:3010"):
+                if dev_origin not in cors_origins:
+                    cors_origins = (*cors_origins, dev_origin)
     elif is_production:
         raise RuntimeError("CORS_ORIGINS must be explicitly configured in production")
     else:
-        cors_origins = ("http://localhost:3000", "http://127.0.0.1:3000")
+        cors_origins = ("http://localhost:3000", "http://127.0.0.1:3000", "http://localhost:3010", "http://127.0.0.1:3010")
 
     if is_production and "*" in cors_origins:
         raise RuntimeError("Wildcard CORS origin '*' is not permitted in production")

@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import logging
+import tempfile
 from collections.abc import Generator
+from pathlib import Path
+
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from config import get_settings
+
+logger = logging.getLogger("apexgrid.database")
 
 
 class Base(DeclarativeBase):
@@ -22,18 +28,19 @@ def _make_engine(database_url: str):
         }
         if database_url in {"sqlite://", "sqlite:///:memory:"}:
             kwargs["poolclass"] = StaticPool
-        engine = create_engine(database_url, **kwargs)
+        eng = create_engine(database_url, **kwargs)
 
-        @event.listens_for(engine, "connect")
+        @event.listens_for(eng, "connect")
         def _set_sqlite_pragma(dbapi_connection, _connection_record):
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
             cursor.close()
 
-        return engine
+        return eng
 
     return create_engine(
         database_url,
+        connect_args={"connect_timeout": 3},
         pool_pre_ping=True,
         pool_size=10,
         max_overflow=20,
@@ -41,8 +48,29 @@ def _make_engine(database_url: str):
     )
 
 
-_settings = get_settings()
-engine = _make_engine(_settings.database_url)
+def _init_engine_with_dev_fallback():
+    settings = get_settings()
+    primary = _make_engine(settings.database_url)
+    if settings.is_production or settings.database_url.startswith("sqlite"):
+        return primary
+    try:
+        with primary.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        return primary
+    except Exception as exc:
+        fallback_path = Path(tempfile.gettempdir()) / "apexgrid" / "apexgrid.db"
+        fallback_path.parent.mkdir(parents=True, exist_ok=True)
+        fallback_url = f"sqlite:///{fallback_path.as_posix()}"
+        logger.warning(
+            "Configured DATABASE_URL is unreachable in %s (%s); falling back to local SQLite at %s",
+            settings.app_env,
+            exc,
+            fallback_path,
+        )
+        return _make_engine(fallback_url)
+
+
+engine = _init_engine_with_dev_fallback()
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
 
 

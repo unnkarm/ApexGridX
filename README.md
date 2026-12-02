@@ -73,7 +73,7 @@ cd backend
 pip install -r requirements.txt
 cp .env.example .env
 python migrate.py
-uvicorn main:app --reload --port 8000
+uvicorn main:app --reload --port 8010
 ```
 
 **Frontend:**
