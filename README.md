@@ -4,6 +4,12 @@
 
 ---
 
+## Links
+Frontend - https://apex-grid-x.vercel.app   
+Backend - https://apexgridx.onrender.com
+
+---
+
 ## Architecture & Key Features
 
 | Layer | Implementation |
